@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<title>Meteostanice</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Meteo">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#1e3c72">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+  :root { --bg1: #1e3c72; --bg2: #2a5298; --dim: rgba(255,255,255,.7); }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html { background: var(--bg1); }
+  body {
+    margin: 0; color: #fff; overscroll-behavior: none;
+    font-family: -apple-system, system-ui, "Helvetica Neue", Arial, sans-serif;
+    -webkit-user-select: none; user-select: none;
+  }
+  .bg { position: fixed; inset: 0; z-index: -1;
+        background: linear-gradient(180deg, var(--bg1), var(--bg2)); }
+  .wrap {
+    min-height: 100vh; min-height: 100dvh;
+    padding: calc(env(safe-area-inset-top) + 8px) calc(env(safe-area-inset-right) + 16px)
+             calc(env(safe-area-inset-bottom) + 16px) calc(env(safe-area-inset-left) + 16px);
+    max-width: 640px; margin: 0 auto;
+  }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 8px 0 4px; }
+  h1 { font-size: 17px; font-weight: 600; margin: 0; }
+  .btns { display: flex; gap: 6px; }
+  .btns button {
+    background: rgba(255,255,255,.12); color: #fff; border: 0; border-radius: 50%;
+    width: 38px; height: 38px; font-size: 20px; line-height: 1; cursor: pointer;
+  }
+  .spin { animation: spin 1s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hero { text-align: center; padding: 18px 0 22px; }
+  .temp { font-size: 76px; font-weight: 200; line-height: 1.05; }
+  .sub { color: var(--dim); font-size: 17px; margin-top: 4px; }
+  .small { color: rgba(255,255,255,.6); font-size: 13px; margin-top: 6px; }
+  .warn { color: #ffd60a; font-size: 13px; margin-top: 8px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .tile { background: rgba(255,255,255,.12); border-radius: 16px; padding: 14px; min-width: 0; }
+  .tile .l { font-size: 13px; color: var(--dim); }
+  .tile .v { font-size: 20px; font-weight: 600; margin-top: 6px; white-space: nowrap;
+             overflow: hidden; text-overflow: ellipsis; }
+  .msg { text-align: center; padding: 60px 12px; color: var(--dim); line-height: 1.5; }
+  .msg h2 { color: #fff; font-size: 20px; margin: 0 0 8px; }
+  .primary { background: #0a84ff; color: #fff; border: 0; border-radius: 12px;
+             padding: 12px 20px; font-size: 16px; font-weight: 600; margin-top: 16px; cursor: pointer; }
+  .overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); display: flex;
+             align-items: flex-end; justify-content: center; z-index: 10; }
+  .overlay.hidden { display: none; }
+  .sheet { background: #1c2c4c; width: 100%; max-width: 640px; border-radius: 20px 20px 0 0;
+           padding: 20px 20px calc(env(safe-area-inset-bottom) + 20px); }
+  .sheet h2 { margin: 0 0 14px; font-size: 18px; }
+  label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 6px; }
+  input, select { width: 100%; font-size: 16px; padding: 12px; border-radius: 10px; border: 0;
+                  background: rgba(255,255,255,.12); color: #fff; -webkit-user-select: text; user-select: text; }
+  select option { color: #000; }
+  .hint { font-size: 12px; color: var(--dim); margin-top: 6px; line-height: 1.4; }
+  .row { display: flex; gap: 10px; margin-top: 18px; }
+  .row button { flex: 1; font-size: 16px; font-weight: 600; padding: 12px; border: 0; border-radius: 12px; cursor: pointer; }
+  .cancel { background: rgba(255,255,255,.12); color: #fff; }
+  .save { background: #0a84ff; color: #fff; }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="wrap">
+  <header>
+    <h1>Meteostanice</h1>
+    <div class="btns">
+      <button id="btnRefresh" aria-label="Obnovit">↻</button>
+      <button id="btnSettings" aria-label="Nastavení">⚙︎</button>
+    </div>
+  </header>
+  <main id="main"></main>
+</div>
+
+<div id="overlay" class="overlay hidden">
+  <div class="sheet">
+    <h2>Nastavení</h2>
+    <label for="fId">ID stanice</label>
+    <input id="fId" placeholder="např. ISITBORI1" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false">
+    <label for="fKey">API klíč</label>
+    <input id="fKey" type="password" autocomplete="off" autocorrect="off" spellcheck="false">
+    <div class="hint">ID stanice najdeš na wunderground.com v sekci Moje zařízení, API klíč v nastavení účtu (API Keys). Údaje zůstávají jen v tomto telefonu.</div>
+    <label for="fEvery">Obnovovat každých</label>
+    <select id="fEvery">
+      <option value="30">30 sekund</option>
+      <option value="60">1 minuta</option>
+      <option value="120">2 minuty</option>
+      <option value="300">5 minut</option>
+      <option value="600">10 minut</option>
+    </select>
+    <div class="row">
+      <button id="btnCancel" class="cancel">Zrušit</button>
+      <button id="btnSave" class="save">Uložit</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const LS = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : v; } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+};
+const cfg = () => ({
+  id: LS.get("stationID", ""), key: LS.get("apiKey", ""),
+  every: parseInt(LS.get("every", "60"), 10) || 60
+});
+
+let timer = null, loading = false;
+
+// ---------- pomocné ----------
+function num(v, unit, digits = 1) {
+  if (v === null || v === undefined || isNaN(v)) return "–";
+  const s = Number(v).toLocaleString("cs-CZ", { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  return unit ? s + " " + unit : s;
+}
+function compass(d) {
+  if (d === null || d === undefined) return "";
+  const n = ["S","SSV","SV","VSV","V","VJV","JV","JJV","J","JJZ","JZ","ZJZ","Z","ZSZ","SZ","SSZ"];
+  return n[Math.round(d / 22.5) % 16];
+}
+function feelsLike(o) {
+  const m = o.metric, t = m.temp;
+  if (t === null || t === undefined) return null;
+  return t < 10 ? (m.windChill ?? t) : (m.heatIndex ?? t);
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function setMain(...nodes) { const m = $("#main"); m.replaceChildren(...nodes); }
+
+// ---------- data ----------
+async function fetchObs() {
+  const { id, key } = cfg();
+  const url = "https://api.weather.com/v2/pws/observations/current?" + new URLSearchParams({
+    stationId: id, format: "json", units: "m", numericPrecision: "decimal", apiKey: key
+  });
+  let res;
+  try {
+    res = await fetch(url, { cache: "no-store" });
+  } catch (e) {
+    throw new Error("Nelze načíst data. Buď nejsi online, nebo prohlížeč blokuje přístup k API Weather Underground (CORS).");
+  }
+  if (res.status === 401) throw new Error("Neplatný API klíč.");
+  if (res.status === 204) throw new Error("Stanice nevrátila data. Zkontroluj ID stanice.");
+  if (!res.ok) throw new Error("Server vrátil chybu " + res.status + ".");
+  const j = await res.json();
+  if (!j.observations || !j.observations.length) throw new Error("Žádná měření.");
+  return j.observations[0];
+}
+function readCache() {
+  try { return JSON.parse(LS.get("cache", "")); } catch (e) { return null; }
+}
+
+// ---------- vykreslení ----------
+function tile(label, value) {
+  const t = el("div", "tile");
+  t.append(el("div", "l", label), el("div", "v", value));
+  return t;
+}
+function render(o, stale, err) {
+  const m = o.metric;
+  const hero = el("div", "hero");
+  hero.append(el("div", "temp", num(m.temp, "°C")),
+              el("div", "sub", "Pocitově " + num(feelsLike(o), "°C")));
+  if (o.obsTimeLocal && o.obsTimeLocal.length >= 16)
+    hero.append(el("div", "small", "Měřeno " + o.obsTimeLocal.slice(11, 16)));
+  if (stale) hero.append(el("div", "warn", "⚠️ Zobrazena stará data" + (err ? " – " + err : "")));
+
+  const g = el("div", "grid");
+  g.append(
+    tile("💧 Vlhkost", num(o.humidity, "%", 0)),
+    tile("🧭 Tlak", num(m.pressure, "hPa")),
+    tile("💨 Vítr", (num(m.windSpeed, "km/h") + " " + compass(o.winddir)).trim()),
+    tile("🌧 Srážky dnes", num(m.precipTotal, "mm")),
+    tile("🌡 Rosný bod", num(m.dewpt, "°C")),
+    tile("🌬 Nárazy", num(m.windGust, "km/h")),
+    tile("☀️ UV index", num(o.uv, "", 0)),
+    tile("🔆 Záření", num(o.solarRadiation, "W/m²", 0))
+  );
+  setMain(hero, g);
+}
+function showMessage(title, text, buttonText, onClick) {
+  const d = el("div", "msg");
+  d.append(el("h2", "", title), el("div", "", text));
+  if (buttonText) {
+    const b = el("button", "primary", buttonText);
+    b.addEventListener("click", onClick);
+    d.append(b);
+  }
+  setMain(d);
+}
+
+// ---------- běh ----------
+async function load() {
+  const c = cfg();
+  if (!c.id || !c.key) {
+    showMessage("Nastav stanici", "Zadej ID stanice a API klíč z Weather Underground.", "Otevřít nastavení", openSettings);
+    return;
+  }
+  if (loading) return;
+  loading = true;
+  $("#btnRefresh").classList.add("spin");
+  try {
+    const o = await fetchObs();
+    LS.set("cache", JSON.stringify(o));
+    render(o, false, "");
+  } catch (e) {
+    const cached = readCache();
+    if (cached) render(cached, true, e.message);
+    else showMessage("Chyba", e.message, "Zkusit znovu", load);
+  } finally {
+    loading = false;
+    $("#btnRefresh").classList.remove("spin");
+  }
+}
+function schedule() {
+  clearInterval(timer);
+  const c = cfg();
+  if (c.id && c.key) timer = setInterval(() => { if (!document.hidden) load(); }, c.every * 1000);
+}
+
+// ---------- nastavení ----------
+function openSettings() {
+  const c = cfg();
+  $("#fId").value = c.id; $("#fKey").value = c.key; $("#fEvery").value = String(c.every);
+  $("#overlay").classList.remove("hidden");
+}
+function closeSettings() { $("#overlay").classList.add("hidden"); }
+
+$("#btnSettings").addEventListener("click", openSettings);
+$("#btnCancel").addEventListener("click", closeSettings);
+$("#btnRefresh").addEventListener("click", load);
+$("#btnSave").addEventListener("click", () => {
+  const id = $("#fId").value.trim(), key = $("#fKey").value.trim();
+  if (!id || !key) return;
+  LS.set("stationID", id); LS.set("apiKey", key); LS.set("every", $("#fEvery").value);
+  closeSettings();
+  schedule();
+  load();
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+
+const cached0 = readCache();
+if (cached0 && cfg().id) render(cached0, true, "");   // hned ukaž poslední data
+schedule();
+load();
+</script>
+</body>
+</html>
