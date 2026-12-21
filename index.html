@@ -91,6 +91,8 @@
     <div class="hint">ID stanice najdeš na wunderground.com v sekci Moje zařízení, API klíč v nastavení účtu (API Keys). Údaje zůstávají jen v tomto telefonu.</div>
     <label for="fEvery">Obnovovat každých</label>
     <select id="fEvery">
+      <option value="10">10 sekund</option>
+      <option value="15">15 sekund</option>
       <option value="30">30 sekund</option>
       <option value="60">1 minuta</option>
       <option value="120">2 minuty</option>
@@ -175,8 +177,8 @@ function render(o, stale, err) {
   const hero = el("div", "hero");
   hero.append(el("div", "temp", num(m.temp, "°C")),
               el("div", "sub", "Pocitově " + num(feelsLike(o), "°C")));
-  if (o.obsTimeLocal && o.obsTimeLocal.length >= 16)
-    hero.append(el("div", "small", "Měřeno " + o.obsTimeLocal.slice(11, 16)));
+  if (o.obsTimeLocal && o.obsTimeLocal.length >= 19)
+    hero.append(el("div", "small", "Měřeno " + o.obsTimeLocal.slice(11, 19)));
   if (stale) hero.append(el("div", "warn", "⚠️ Zobrazena stará data" + (err ? " – " + err : "")));
 
   const g = el("div", "grid");
