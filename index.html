@@ -63,6 +63,19 @@
   .chart { background:rgba(255,255,255,.1); border-radius:12px; padding:10px 6px; }
   .chart svg { display:block; width:100%; height:auto; fill:rgba(255,255,255,.7); font-size:11px; }
   .legend { font-size:12px; color:var(--dim); padding:0 6px 6px; display:flex; gap:12px; }
+  .chart { cursor:pointer; }
+  .full { position:fixed; z-index:20; top:0; left:0; width:100%; height:100%; display:flex; flex-direction:column; background:#1c2c4c;
+          padding:8px calc(env(safe-area-inset-right) + 10px) calc(env(safe-area-inset-bottom) + 8px) calc(env(safe-area-inset-left) + 10px); }
+  .full.hidden { display:none; }
+  @media (orientation:portrait) {
+    .full { width:100vh; width:100dvh; height:100vw; left:100vw; transform-origin:0 0; transform:rotate(90deg);
+            padding:8px calc(env(safe-area-inset-bottom) + 10px) 8px calc(env(safe-area-inset-top) + 10px); }
+  }
+  .fullhead { display:flex; justify-content:space-between; align-items:center; font-weight:600; }
+  .fullhead button { background:rgba(255,255,255,.15); color:#fff; border:0; border-radius:10px; padding:8px 14px; font-size:14px; }
+  #fInfo { min-height:22px; font-size:15px; margin:4px 0; }
+  #fPlot { flex:1; min-height:0; touch-action:none; }
+  #fPlot svg { display:block; fill:rgba(255,255,255,.7); font-size:11px; }
   .msg { text-align: center; padding: 60px 12px; color: var(--dim); line-height: 1.5; }
   .msg h2 { color: #fff; font-size: 20px; margin: 0 0 8px; }
   .primary { background: #0a84ff; color: #fff; border: 0; border-radius: 12px;
@@ -95,6 +108,12 @@
     </div>
   </header>
   <main id="main"></main>
+</div>
+
+<div id="full" class="full hidden">
+  <div class="fullhead"><span id="fTitle"></span><button id="fClose" type="button">Zavřít</button></div>
+  <div id="fInfo"></div>
+  <div id="fPlot"></div>
 </div>
 
 <div id="overlay" class="overlay hidden">
@@ -257,15 +276,35 @@ async function loadWUHistory(force = false) {
   } catch(e) { historyError = e.message || "Historická data se nepodařilo načíst."; }
   finally { historyLoading = false; }
 }
+let wuRecent = [], recentLoadedAt = 0;
+async function loadRecent() {
+  if (Date.now() - recentLoadedAt < 60000) return;
+  recentLoadedAt = Date.now();
+  try {
+    let rows = (await wuRequest("/v2/pws/observations/all/1day")).observations || [];
+    const before = new Date(Date.now() - 75*60000);
+    if (before.getDate() !== new Date().getDate()) {
+      const y = await wuRequest("/v2/pws/history/all", {date:dateKey(before)});
+      rows = (y.observations || []).concat(rows);
+    }
+    wuRecent = rows;
+  } catch (e) { historyError = e.message; }
+}
+function refreshHistory() {
+  Promise.all([loadWUHistory(), loadRecent()]).then(() => {
+    if ($("#stats")) $("#stats").replaceWith(renderStats());
+    if (fullOpen) drawFull();
+  });
+}
 function periodStart(key, now) {
   const d = new Date(now);
-  if (key === "hour") { d.setMinutes(0,0,0); return d.getTime(); }
+  if (key === "hour") return d.getTime() - 3600000;
   if (key === "day") { d.setHours(0,0,0,0); return d.getTime(); }
   if (key === "week") { d.setHours(0,0,0,0); d.setDate(d.getDate()-(d.getDay()+6)%7); return d.getTime(); }
   if (key === "month") { d.setDate(1); d.setHours(0,0,0,0); return d.getTime(); }
   d.setMonth(0,1); d.setHours(0,0,0,0); return d.getTime();
 }
-const statPeriods = [["hour","Tato hodina"],["day","Dnes"],["week","Tento týden"],["month","Tento měsíc"],["year","Tento rok"]];
+const statPeriods = [["hour","Posledních 60 min"],["day","Dnes"],["week","Tento týden"],["month","Tento měsíc"],["year","Tento rok"]];
 const statDefs = {
   temp:{label:"Teplota",unit:"°C",low:"tempLow",high:"tempHigh"},
   rain:{label:"Srážky",unit:"mm"},
@@ -289,7 +328,7 @@ function getRecords(period, now) {
     windspeedLow:o.metric.windSpeed, windspeedHigh:o.metric.windSpeed,
     windgustHigh:o.metric.windGust, windgustLow:o.metric.windGust,
     pressureMin:p, pressureMax:p }}] : [];
-  if (period === "hour") return wuHourly.filter(x => localTime(x) >= from).concat(live);
+  if (period === "hour") return wuRecent.filter(x => localTime(x) >= from).concat(live);
   const startKey = dateKey(new Date(from));
   return wuDaily.filter(x => dayOf(x) >= startKey && dayOf(x) <= today)
     .concat(wuHourly.filter(x => dayOf(x) === today), live);
@@ -321,13 +360,16 @@ function rainByDay(now) {
 function rainTotal(period, now) {
   const from = periodStart(period, now);
   if (period === "hour") {
-    const cur = mmOf(liveObs(from));
-    if (cur === null) return null;
-    if (now.getHours() === 0) return cur;
-    const prev = wuHourly.filter(x => localTime(x) < from && localTime(x) >= from - 3600000)
-      .sort((a,b) => localTime(a) - localTime(b)).pop();
-    const base = mmOf(prev);
-    return base === null ? null : Math.max(0, cur - base);
+    const o = liveObs(from);
+    const rows = wuRecent.concat(o ? [o] : []).filter(x => mmOf(x) !== null)
+      .sort((a,b) => localTime(a) - localTime(b));
+    let prev = null, sum = null;
+    rows.forEach(x => {
+      const t = localTime(x), v = mmOf(x);
+      if (t >= from && prev) sum = (sum ?? 0) + (dayOf(x) !== dayOf(prev) ? v : Math.max(0, v - mmOf(prev)));
+      if (t >= from - 20*60000) prev = x;
+    });
+    return sum;
   }
   if (period !== "day" && !wuDaily.length) return null;
   const startKey = dateKey(new Date(from)), today = dateKey(now);
@@ -341,11 +383,14 @@ function chartData(now) {
   if (chartPeriod === "day") to.setDate(to.getDate()+1);
   else if (chartPeriod === "week") to.setDate(to.getDate()+7);
   else to.setMonth(to.getMonth()+1);
-  const rain = activeChart === "rain", wind = activeChart === "wind";
+  const rain = activeChart === "rain", wind = activeChart === "wind", day = chartPeriod === "day";
   const daily = chartPeriod === "month" || (rain && chartPeriod === "week");
   const names = rain ? [daily ? "Denní úhrn" : "Úhrn za hodinu"]
-    : wind ? ["Rychlost","Nárazy"] : ["Maximum","Minimum"];
-  const points = [];
+    : wind ? ["Rychlost","Nárazy"] : day ? [statDefs[activeChart].label] : ["Maximum","Minimum"];
+  const points = [], hm = t => new Date(t).toLocaleTimeString("cs-CZ",{hour:"2-digit",minute:"2-digit"});
+  const dm = t => new Date(t).toLocaleDateString("cs-CZ",{weekday:"short",day:"numeric",month:"numeric"});
+  const inRange = x => localTime(x) >= from && localTime(x) < to;
+  const byTime = (a,b) => localTime(a) - localTime(b);
   if (daily) {
     const sums = rainByDay(now), all = getRecords(chartPeriod, now);
     for (let d = new Date(from); d < to && d <= now; d = addDays(d,1)) {
@@ -360,73 +405,122 @@ function chartData(now) {
         const r = range(rows, statDefs[activeChart].low, statDefs[activeChart].high);
         v = r ? [r[1], r[0]] : [];
       }
-      points.push({t:d.getTime(), v});
+      points.push({t:d.getTime()+43200000, v, label:dm(d)});
     }
-  } else {
+  } else if (rain) {
     let last = 0, lastDay = "";
-    wuHourly.filter(x => localTime(x) >= from && localTime(x) < to)
-      .sort((a,b) => localTime(a) - localTime(b)).forEach(x => {
-        const m = metricOf(x), t = new Date(localTime(x)).setMinutes(0,0,0);
-        let v;
-        if (rain) {
-          const total = mmOf(x);
-          if (dayOf(x) !== lastDay) { last = 0; lastDay = dayOf(x); }
-          v = [total === null ? null : Math.max(0, total - last)];
-          if (total !== null) last = total;
-        } else if (wind) v = [m.windspeedAvg, m.windgustHigh];
-        else if (activeChart === "temp") v = [m.tempHigh, m.tempLow];
-        else v = [m.pressureMax, m.pressureMin];
-        points.push({t, v});
-      });
+    wuHourly.filter(inRange).sort(byTime).forEach(x => {
+      const total = mmOf(x), h = new Date(localTime(x)).setMinutes(0,0,0);
+      if (dayOf(x) !== lastDay) { last = 0; lastDay = dayOf(x); }
+      if (total === null) return;
+      points.push({t:h+1800000, v:[Math.max(0,total-last)], label:hm(h)+"–"+hm(h+3600000)});
+      last = total;
+    });
+  } else {
+    (day ? wuRecent : wuHourly).filter(inRange).sort(byTime).forEach(x => {
+      const m = metricOf(x), t = localTime(x);
+      let v;
+      if (wind) v = [m.windspeedAvg, m.windgustHigh];
+      else if (activeChart === "temp") v = day ? [m.tempAvg] : [m.tempHigh, m.tempLow];
+      else v = day ? [m.pressureMax == null ? null : (m.pressureMax + (m.pressureMin ?? m.pressureMax))/2] : [m.pressureMax, m.pressureMin];
+      points.push({t, v, label:(day ? "" : dm(t)+" ") + hm(t)});
+    });
   }
-  return {from:from.getTime(), to:to.getTime(), names, points, daily};
+  return {from:from.getTime(), to:to.getTime(), names, points,
+    unit:statDefs[activeChart].unit, bar:daily ? 86400000 : 3600000,
+    gap:daily ? 129600000 : day ? 1200000 : 5400000};
 }
-function renderChart(now) {
-  const box = el("div","chart"), c = chartData(now), unit = statDefs[activeChart].unit;
+const colors = ["#ffd60a","#7fd4ff"];
+function buildSvg(c, W, H) {
   const all = c.points.flatMap(p => p.v).filter(Number.isFinite);
-  if (!all.length) { box.append(el("div","legend", historyLoading ? "Načítám data…" : "Za toto období nejsou data.")); return box; }
-  const bars = activeChart === "rain", colors = ["#ffd60a","#7fd4ff"];
+  if (!all.length) return null;
+  const bars = activeChart === "rain";
   let lo = bars ? 0 : Math.min(...all), hi = Math.max(...all);
   if (hi - lo < 1) { hi += 1; if (!bars) lo -= 1; }
-  const step = c.daily ? 86400000 : 3600000;
-  const X = t => 40 + (t - c.from) / (c.to - c.from) * 292;
-  const Y = v => 170 - (v - lo) / (hi - lo) * 155;
+  const bottom = H - 22;
+  const X = t => 40 + (t - c.from) / (c.to - c.from) * (W - 48);
+  const Y = v => bottom - (v - lo) / (hi - lo) * (bottom - 12);
   let svg = "";
   for (let i = 0; i <= 4; i++) {
     const v = lo + (hi-lo)*i/4;
-    svg += `<line x1="40" x2="332" y1="${Y(v)}" y2="${Y(v)}" stroke="rgba(255,255,255,.15)"/><text x="36" y="${Y(v)+4}" text-anchor="end">${num(v,"",activeChart==="pressure"?0:1)}</text>`;
+    svg += `<line x1="40" x2="${W-8}" y1="${Y(v)}" y2="${Y(v)}" stroke="rgba(255,255,255,.15)"/><text x="36" y="${Y(v)+4}" text-anchor="end">${num(v,"",activeChart==="pressure"?0:1)}</text>`;
   }
   const n = chartPeriod === "week" ? 7 : chartPeriod === "day" ? 4 : 5;
   for (let i = 0; i < n; i++) {
     let label, x;
-    if (chartPeriod === "day") { label = i*6 + " h"; x = 40 + i*73; }
+    if (chartPeriod === "day") { label = i*6 + " h"; x = X(c.from + i*21600000); }
     else {
       const d = addDays(new Date(c.from), chartPeriod === "week" ? i : i*7);
       label = chartPeriod === "week" ? ["Po","Út","St","Čt","Pá","So","Ne"][i] : d.getDate() + ".";
       x = X(d.getTime() + 43200000);
     }
-    svg += `<text x="${x}" y="188" text-anchor="middle">${label}</text>`;
+    svg += `<text x="${x}" y="${H-6}" text-anchor="middle">${label}</text>`;
   }
   c.names.forEach((_,s) => {
     let path = "", prev = null;
     c.points.forEach(p => {
       const v = p.v[s];
       if (!Number.isFinite(v)) return;
-      const x = X(p.t + step/2);
-      if (bars) { const w = 292 * step / (c.to - c.from) * .8; svg += `<rect x="${x-w/2}" y="${Y(v)}" width="${w}" height="${170-Y(v)}" fill="${colors[1]}"/>`; return; }
-      path += (prev !== null && p.t - prev <= step*1.5 ? "L" : "M") + x + " " + Y(v);
-      svg += `<circle cx="${x}" cy="${Y(v)}" r="1.6" fill="${colors[s]}"/>`;
+      const x = X(p.t);
+      if (bars) { const w = (W-48) * c.bar / (c.to - c.from) * .8; svg += `<rect x="${x-w/2}" y="${Y(v)}" width="${w}" height="${bottom-Y(v)}" fill="${colors[1]}"/>`; return; }
+      path += (prev !== null && p.t - prev <= c.gap ? "L" : "M") + x + " " + Y(v);
+      if (prev === null || c.gap > 5400000) svg += `<circle cx="${x}" cy="${Y(v)}" r="2" fill="${colors[s]}"/>`;
       prev = p.t;
     });
     if (path) svg += `<path d="${path}" fill="none" stroke="${colors[s]}" stroke-width="2"/>`;
   });
+  return {svg, X, Y, bottom};
+}
+function svgTag(g, W, H, extra = "") {
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Graf: ${statDefs[activeChart].label}">${g.svg}${extra}</svg>`;
+}
+function renderChart(now) {
+  const box = el("div","chart"), c = chartData(now), g = buildSvg(c, 340, 194);
+  if (!g) { box.append(el("div","legend", historyLoading ? "Načítám data…" : "Za toto období nejsou data.")); return box; }
   const legend = el("div","legend");
-  c.names.forEach((name,s) => { const i = el("span","",name + " (" + unit + ")"); i.style.color = colors[bars?1:s]; legend.append(i); });
+  c.names.forEach((name,s) => { const i = el("span","",name + " (" + c.unit + ")"); i.style.color = colors[activeChart==="rain"?1:s]; legend.append(i); });
   const holder = el("div");
-  holder.innerHTML = `<svg viewBox="0 0 340 194" role="img" aria-label="Graf: ${statDefs[activeChart].label}">${svg}</svg>`;
-  box.append(legend, holder);
+  holder.innerHTML = svgTag(g, 340, 194);
+  box.append(legend, holder, el("div","stats-note","Klepnutím graf zvětšíš."));
+  box.addEventListener("click", openFull);
   return box;
 }
+
+// ---------- graf přes celý displej ----------
+let fullOpen = false, picked = null;
+function openFull() { fullOpen = true; picked = null; $("#full").classList.remove("hidden"); drawFull(); }
+function closeFull() { fullOpen = false; $("#full").classList.add("hidden"); }
+function drawFull() {
+  const box = $("#fPlot"), W = box.clientWidth, H = box.clientHeight;
+  const c = chartData(new Date()), g = buildSvg(c, W, H);
+  $("#fTitle").textContent = statDefs[activeChart].label + " – " + {day:"den",week:"týden",month:"měsíc"}[chartPeriod];
+  if (!g) { box.textContent = "Za toto období nejsou data."; $("#fInfo").textContent = ""; return; }
+  let mark = "", info = "Přejeď prstem po grafu.";
+  const p = picked === null ? null : c.points.filter(q => q.v.some(Number.isFinite))
+    .reduce((a,b) => !a || Math.abs(g.X(b.t)-picked) < Math.abs(g.X(a.t)-picked) ? b : a, null);
+  if (p) {
+    const x = g.X(p.t);
+    mark = `<line x1="${x}" x2="${x}" y1="12" y2="${g.bottom}" stroke="#fff"/>`;
+    info = p.label + "   " + c.names.map((name,s) => {
+      const v = p.v[s];
+      if (!Number.isFinite(v)) return name + " –";
+      mark += `<circle cx="${x}" cy="${g.Y(v)}" r="5" fill="${colors[activeChart==="rain"?1:s]}" stroke="#fff"/>`;
+      return name + " " + num(v, c.unit);
+    }).join(", ");
+  }
+  $("#fInfo").textContent = info;
+  box.innerHTML = svgTag(g, W, H, mark);
+}
+function touchChart(e) {
+  const r = $("#fPlot").getBoundingClientRect();
+  // na výšku je graf otočený o 90°, vodorovná osa grafu tedy vede po výšce displeje
+  picked = matchMedia("(orientation: portrait)").matches ? e.clientY - r.top : e.clientX - r.left;
+  drawFull();
+}
+$("#fClose").addEventListener("click", closeFull);
+$("#fPlot").addEventListener("pointerdown", e => { $("#fPlot").setPointerCapture(e.pointerId); touchChart(e); });
+$("#fPlot").addEventListener("pointermove", e => { if (e.buttons || e.pointerType === "touch") touchChart(e); });
+window.addEventListener("resize", () => { if (fullOpen) { picked = null; drawFull(); } });
 function chooser(items, active, pick) {
   const row = el("div","seg");
   items.forEach(([key,label]) => {
@@ -453,7 +547,7 @@ function renderStats() {
     if (historyError) wrap.append(el("div","stats-note",historyError));
     return wrap;
   }
-  statPeriods.filter(([key])=>!(activeStat==="pressure"&&key==="week")).forEach(([key,label])=>{
+  statPeriods.forEach(([key,label])=>{
     const records=getRecords(key,now), card=el("div","period"); card.append(el("div","l",label));
     let value;
     if(activeStat==="rain") {
@@ -528,7 +622,7 @@ async function load() {
     const o = await fetchObs();
     LS.set("cache", JSON.stringify(o));
     render(o, false, "");
-    loadWUHistory().then(() => { if ($("#stats")) $("#stats").replaceWith(renderStats()); });
+    refreshHistory();
   } catch (e) {
     const cached = readCache();
     if (cached) render(cached, true, e.message);
@@ -570,7 +664,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 const cached0 = readCache();
 if (cached0 && cfg().id) {
   render(cached0, true, "");
-  loadWUHistory().then(() => { if ($("#stats")) $("#stats").replaceWith(renderStats()); });
+  refreshHistory();
 }
 schedule();
 load();
