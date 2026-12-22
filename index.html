@@ -76,6 +76,7 @@
   #fInfo { min-height:22px; font-size:15px; margin:4px 0; }
   #fPlot { flex:1; min-height:0; touch-action:none; }
   #fPlot svg { display:block; fill:rgba(255,255,255,.7); font-size:11px; }
+  .fullhead input, .fullhead select { width:auto; min-width:120px; font-size:16px; padding:6px 10px; color-scheme:dark; }
   .msg { text-align: center; padding: 60px 12px; color: var(--dim); line-height: 1.5; }
   .msg h2 { color: #fff; font-size: 20px; margin: 0 0 8px; }
   .primary { background: #0a84ff; color: #fff; border: 0; border-radius: 12px;
@@ -111,7 +112,7 @@
 </div>
 
 <div id="full" class="full hidden">
-  <div class="fullhead"><span id="fTitle"></span><button id="fClose" type="button">Zavřít</button></div>
+  <div class="fullhead"><span id="fTitle"></span><input id="fDate" type="date" aria-label="Vyber datum"><select id="fYear" aria-label="Vyber rok"></select><button id="fClose" type="button">Zavřít</button></div>
   <div id="fInfo"></div>
   <div id="fPlot"></div>
 </div>
@@ -222,6 +223,7 @@ async function wuRequest(path, params = {}) {
     try { detail = (await r.text()).slice(0, 300); } catch (_) {}
     throw new Error("Weather Underground historie: HTTP " + r.status + (detail ? " – " + detail : ""));
   }
+  if (r.status === 204) return {observations:[]};
   return r.json();
 }
 async function loadWUHistory(force = false) {
@@ -378,57 +380,101 @@ function rainTotal(period, now) {
 }
 
 // ---------- grafy ----------
-function chartData(now) {
-  const from = new Date(periodStart(chartPeriod, now)), to = new Date(from);
+const past = new Map(); // načtená starší období
+function bounds(ref) {
+  const from = new Date(periodStart(chartPeriod, ref)), to = new Date(from);
   if (chartPeriod === "day") to.setDate(to.getDate()+1);
   else if (chartPeriod === "week") to.setDate(to.getDate()+7);
-  else to.setMonth(to.getMonth()+1);
-  const rain = activeChart === "rain", wind = activeChart === "wind", day = chartPeriod === "day";
-  const daily = chartPeriod === "month" || (rain && chartPeriod === "week");
-  const names = rain ? [daily ? "Denní úhrn" : "Úhrn za hodinu"]
+  else if (chartPeriod === "month") to.setMonth(to.getMonth()+1);
+  else to.setFullYear(to.getFullYear()+1);
+  return {from, to, current: from.getTime() <= Date.now() && Date.now() < to.getTime()};
+}
+async function loadPast(key, period, from, to) {
+  past.set(key, {loading:true});
+  const end = addDays(to,-1), range_ = (a,b) => ({startDate:dateKey(a), endDate:dateKey(b)});
+  try {
+    let rows = [];
+    const add = j => rows.push(...(j.observations || []), ...(j.summaries || []));
+    if (period === "day") add(await wuRequest("/v2/pws/history/all", {date:dateKey(from)}));
+    else if (period === "week") add(await wuRequest("/v2/pws/history/hourly", range_(from,end)));
+    else for (let a = from; a <= end; a = addDays(a,31))
+      add(await wuRequest("/v2/pws/history/daily", range_(a, new Date(Math.min(addDays(a,30), end)))));
+    past.set(key, {rows});
+  } catch (e) { past.set(key, {error:e.message}); }
+  if (fullOpen) drawFull();
+}
+function chartData(ref) {
+  const {from, to, current} = bounds(ref), now = new Date();
+  const period = chartPeriod, day = period === "day", year = period === "year";
+  const rain = activeChart === "rain", wind = activeChart === "wind";
+  const daily = period === "month" || year || (rain && period === "week");
+  const names = rain ? [year ? "Měsíční úhrn" : daily ? "Denní úhrn" : "Úhrn za hodinu"]
     : wind ? ["Rychlost","Nárazy"] : day ? [statDefs[activeChart].label] : ["Maximum","Minimum"];
-  const points = [], hm = t => new Date(t).toLocaleTimeString("cs-CZ",{hour:"2-digit",minute:"2-digit"});
+  const c = {from:from.getTime(), to:to.getTime(), names, points:[], unit:statDefs[activeChart].unit,
+    bar: year ? 28*86400000 : daily ? 86400000 : 3600000,
+    gap: daily ? 129600000 : day ? 1200000 : 5400000};
+  let rows;
+  if (current) rows = daily ? getRecords(period, now) : day && !rain ? wuRecent : wuHourly;
+  else {
+    const key = period + dateKey(from), hit = past.get(key);
+    if (!hit) loadPast(key, period, from, to);
+    const state = past.get(key);
+    if (state.loading) c.note = "Načítám data…";
+    if (state.error) c.note = state.error;
+    rows = state.rows || [];
+  }
+  rows = rows.filter(x => localTime(x) >= from && localTime(x) < to).sort((a,b) => localTime(a) - localTime(b));
+  const hm = t => new Date(t).toLocaleTimeString("cs-CZ",{hour:"2-digit",minute:"2-digit"});
   const dm = t => new Date(t).toLocaleDateString("cs-CZ",{weekday:"short",day:"numeric",month:"numeric"});
-  const inRange = x => localTime(x) >= from && localTime(x) < to;
-  const byTime = (a,b) => localTime(a) - localTime(b);
-  if (daily) {
-    const sums = rainByDay(now), all = getRecords(chartPeriod, now);
-    for (let d = new Date(from); d < to && d <= now; d = addDays(d,1)) {
-      const k = dateKey(d), rows = all.filter(x => dayOf(x) === k);
+  const span = h => hm(h) + "–" + hm(h + 3600000);
+  const group = key => rows.reduce((m,x) => m.set(key(x), (m.get(key(x)) || []).concat(x)), new Map());
+  const top = list => { const v = list.map(mmOf).filter(n => n !== null); return v.length ? Math.max(...v) : null; };
+  if (rain && year) {
+    const sums = new Map();
+    group(dayOf).forEach((list,k) => {
+      const v = top(list), m = Number(k.slice(4,6)) - 1;
+      if (v !== null) sums.set(m, (sums.get(m) || 0) + v);
+    });
+    sums.forEach((v,m) => {
+      const d = new Date(from.getFullYear(), m, 15);
+      c.points.push({t:d.getTime(), v:[v], label:d.toLocaleDateString("cs-CZ",{month:"long"})});
+    });
+  } else if (daily) {
+    group(dayOf).forEach(list => {
+      const d = new Date(localTime(list[0])); d.setHours(12,0,0,0);
       let v;
-      if (rain) v = [sums.get(k)];
+      if (rain) v = [top(list)];
       else if (wind) {
-        const avg = rows.map(x => metricOf(x).windspeedAvg).filter(n => n != null);
-        const gust = range(rows,"windgustLow","windgustHigh");
+        const avg = list.map(x => metricOf(x).windspeedAvg).filter(n => n != null);
+        const gust = range(list,"windgustLow","windgustHigh");
         v = [avg.length ? avg.reduce((a,b)=>a+b,0)/avg.length : null, gust && gust[1]];
       } else {
-        const r = range(rows, statDefs[activeChart].low, statDefs[activeChart].high);
+        const r = range(list, statDefs[activeChart].low, statDefs[activeChart].high);
         v = r ? [r[1], r[0]] : [];
       }
-      points.push({t:d.getTime()+43200000, v, label:dm(d)});
-    }
+      c.points.push({t:d.getTime(), v, label:dm(d)});
+    });
   } else if (rain) {
     let last = 0, lastDay = "";
-    wuHourly.filter(inRange).sort(byTime).forEach(x => {
-      const total = mmOf(x), h = new Date(localTime(x)).setMinutes(0,0,0);
-      if (dayOf(x) !== lastDay) { last = 0; lastDay = dayOf(x); }
+    group(x => new Date(localTime(x)).setMinutes(0,0,0)).forEach((list,h) => {
+      const total = top(list);
+      if (dayOf(list[0]) !== lastDay) { last = 0; lastDay = dayOf(list[0]); }
       if (total === null) return;
-      points.push({t:h+1800000, v:[Math.max(0,total-last)], label:hm(h)+"–"+hm(h+3600000)});
+      c.points.push({t:h+1800000, v:[Math.max(0,total-last)], label:(day ? "" : dm(h)+" ") + span(h)});
       last = total;
     });
   } else {
-    (day ? wuRecent : wuHourly).filter(inRange).sort(byTime).forEach(x => {
+    rows.forEach(x => {
       const m = metricOf(x), t = localTime(x);
       let v;
       if (wind) v = [m.windspeedAvg, m.windgustHigh];
       else if (activeChart === "temp") v = day ? [m.tempAvg] : [m.tempHigh, m.tempLow];
       else v = day ? [m.pressureMax == null ? null : (m.pressureMax + (m.pressureMin ?? m.pressureMax))/2] : [m.pressureMax, m.pressureMin];
-      points.push({t, v, label:(day ? "" : dm(t)+" ") + hm(t)});
+      const label = day ? hm(t) : dm(t) + " " + span(new Date(t).setMinutes(0,0,0));
+      c.points.push({t, v, label});
     });
   }
-  return {from:from.getTime(), to:to.getTime(), names, points,
-    unit:statDefs[activeChart].unit, bar:daily ? 86400000 : 3600000,
-    gap:daily ? 129600000 : day ? 1200000 : 5400000};
+  return c;
 }
 const colors = ["#ffd60a","#7fd4ff"];
 function buildSvg(c, W, H) {
@@ -445,10 +491,13 @@ function buildSvg(c, W, H) {
     const v = lo + (hi-lo)*i/4;
     svg += `<line x1="40" x2="${W-8}" y1="${Y(v)}" y2="${Y(v)}" stroke="rgba(255,255,255,.15)"/><text x="36" y="${Y(v)+4}" text-anchor="end">${num(v,"",activeChart==="pressure"?0:1)}</text>`;
   }
-  const n = chartPeriod === "week" ? 7 : chartPeriod === "day" ? 4 : 5;
+  const n = chartPeriod === "week" ? 7 : chartPeriod === "day" ? 4 : chartPeriod === "year" ? 12 : 5;
   for (let i = 0; i < n; i++) {
     let label, x;
     if (chartPeriod === "day") { label = i*6 + " h"; x = X(c.from + i*21600000); }
+    else if (chartPeriod === "year") {
+      label = i+1; x = X(new Date(new Date(c.from).getFullYear(), i, 15).getTime());
+    }
     else {
       const d = addDays(new Date(c.from), chartPeriod === "week" ? i : i*7);
       label = chartPeriod === "week" ? ["Po","Út","St","Čt","Pá","So","Ne"][i] : d.getDate() + ".";
@@ -488,13 +537,24 @@ function renderChart(now) {
 
 // ---------- graf přes celý displej ----------
 let fullOpen = false, picked = null;
-function openFull() { fullOpen = true; picked = null; $("#full").classList.remove("hidden"); drawFull(); }
+let fullRef = null; // null = dnešek
+function openFull() {
+  fullOpen = true; picked = null; fullRef = null;
+  const now = new Date(), y = now.getFullYear(), year = chartPeriod === "year";
+  const f = $("#fDate"), sel = $("#fYear");
+  f.style.display = year ? "none" : ""; sel.style.display = year ? "" : "none";
+  f.max = f.value = y + "-" + String(now.getMonth()+1).padStart(2,"0") + "-" + String(now.getDate()).padStart(2,"0");
+  sel.replaceChildren(...Array.from({length:y-2014}, (_,i) => el("option","",String(y-i))));
+  sel.value = String(y); $("#full").classList.remove("hidden"); drawFull(); }
 function closeFull() { fullOpen = false; $("#full").classList.add("hidden"); }
 function drawFull() {
   const box = $("#fPlot"), W = box.clientWidth, H = box.clientHeight;
-  const c = chartData(new Date()), g = buildSvg(c, W, H);
-  $("#fTitle").textContent = statDefs[activeChart].label + " – " + {day:"den",week:"týden",month:"měsíc"}[chartPeriod];
-  if (!g) { box.textContent = "Za toto období nejsou data."; $("#fInfo").textContent = ""; return; }
+  const ref = fullRef || new Date(), c = chartData(ref), g = buildSvg(c, W, H);
+  const {from, to} = bounds(ref), d = x => x.toLocaleDateString("cs-CZ");
+  const what = chartPeriod === "day" ? d(from) : chartPeriod === "week" ? d(from) + " – " + d(addDays(to,-1))
+    : chartPeriod === "month" ? from.toLocaleDateString("cs-CZ",{month:"long",year:"numeric"}) : String(from.getFullYear());
+  $("#fTitle").textContent = statDefs[activeChart].label + ", " + what;
+  if (!g) { box.textContent = c.note || "Data pro daný " + {day:"den",week:"týden",month:"měsíc",year:"rok"}[chartPeriod] + " nejsou k dispozici."; $("#fInfo").textContent = ""; return; }
   let mark = "", info = "Přejeď prstem po grafu.";
   const p = picked === null ? null : c.points.filter(q => q.v.some(Number.isFinite))
     .reduce((a,b) => !a || Math.abs(g.X(b.t)-picked) < Math.abs(g.X(a.t)-picked) ? b : a, null);
@@ -518,6 +578,19 @@ function touchChart(e) {
   drawFull();
 }
 $("#fClose").addEventListener("click", closeFull);
+function choose(date) {
+  fullRef = date; picked = null;
+  for (const [k,v] of past) if (v.error) past.delete(k);
+  drawFull();
+}
+$("#fDate").addEventListener("change", e => {
+  const [y,m,d] = e.target.value.split("-").map(Number);
+  choose(y ? new Date(y, m-1, d, 12) : null);
+});
+$("#fYear").addEventListener("change", e => {
+  const y = Number(e.target.value);
+  choose(y === new Date().getFullYear() ? null : new Date(y, 0, 1, 12));
+});
 $("#fPlot").addEventListener("pointerdown", e => { $("#fPlot").setPointerCapture(e.pointerId); touchChart(e); });
 $("#fPlot").addEventListener("pointermove", e => { if (e.buttons || e.pointerType === "touch") touchChart(e); });
 window.addEventListener("resize", () => { if (fullOpen) { picked = null; drawFull(); } });
@@ -542,7 +615,7 @@ function renderStats() {
   if (activeStat==="charts") {
     wrap.append(tabs,
       chooser([["temp","Teplota"],["wind","Vítr"],["rain","Srážky"],["pressure","Tlak"]], activeChart, k=>activeChart=k),
-      chooser([["day","Den"],["week","Týden"],["month","Měsíc"]], chartPeriod, k=>chartPeriod=k),
+      chooser([["day","Den"],["week","Týden"],["month","Měsíc"],["year","Rok"]], chartPeriod, k=>chartPeriod=k),
       renderChart(now));
     if (historyError) wrap.append(el("div","stats-note",historyError));
     return wrap;
