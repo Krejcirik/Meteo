@@ -47,6 +47,17 @@
   .tile .l { font-size: 13px; color: var(--dim); }
   .tile .v { font-size: 20px; font-weight: 600; margin-top: 6px; white-space: nowrap;
              overflow: hidden; text-overflow: ellipsis; }
+
+  .stats { margin-top: 16px; }
+  .tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 10px; }
+  .tab { border: 1px solid rgba(255,255,255,.2); border-radius: 12px; padding: 11px 6px;
+         color: #fff; background: rgba(255,255,255,.09); font-size: 14px; font-weight: 600; cursor: pointer; }
+  .tab.active { background: #fff; color: #1e3c72; }
+  .periods { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .period { background: rgba(255,255,255,.1); border-radius: 12px; padding: 12px; min-width: 0; }
+  .period .l { font-size: 12px; color: var(--dim); }
+  .period .v { font-size: 14px; line-height: 1.5; margin-top: 5px; font-weight: 600; }
+  .stats-note { color: rgba(255,255,255,.62); font-size: 11px; line-height: 1.4; margin-top: 9px; }
   .msg { text-align: center; padding: 60px 12px; color: var(--dim); line-height: 1.5; }
   .msg h2 { color: #fff; font-size: 20px; margin: 0 0 8px; }
   .primary { background: #0a84ff; color: #fff; border: 0; border-radius: 12px;
@@ -118,7 +129,7 @@ const cfg = () => ({
   every: parseInt(LS.get("every", "60"), 10) || 60
 });
 
-let timer = null, loading = false;
+let timer = null, loading = false, activeStat = "temp";
 
 // ---------- pomocné ----------
 function num(v, unit, digits = 1) {
@@ -167,6 +178,143 @@ function readCache() {
   try { return JSON.parse(LS.get("cache", "")); } catch (e) { return null; }
 }
 
+
+// ---------- historická data přímo z Weather Underground ----------
+let wuHourly = [], wuDaily = [], historyLoadedAt = 0, historyLoading = false, historyError = "";
+function dateKey(d) {
+  return d.getFullYear() + String(d.getMonth()+1).padStart(2,"0") + String(d.getDate()).padStart(2,"0");
+}
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate()+n); return x; }
+function metricOf(x) { return x.metric || x.metric_si || x; }
+async function wuRequest(path, params = {}) {
+  const { id, key } = cfg();
+  const url = "https://api.weather.com" + path + "?" + new URLSearchParams({
+    stationId:id, format:"json", units:"m", numericPrecision:"decimal", apiKey:key, ...params
+  });
+  const r = await fetch(url, {cache:"no-store"});
+  if (!r.ok) throw new Error("Weather Underground historie: HTTP " + r.status);
+  return r.json();
+}
+async function loadWUHistory(force = false) {
+  if (historyLoading) return;
+  if (!force && wuDaily.length && Date.now()-historyLoadedAt < 6*60*60*1000) return;
+  historyLoading = true; historyError = "";
+  try {
+    const now = new Date(), today = new Date(now.getFullYear(),now.getMonth(),now.getDate());
+    const [hourlyJson, recentJson] = await Promise.all([
+      wuRequest("/v2/pws/observations/hourly/7day"),
+      wuRequest("/v2/pws/dailysummary/7day")
+    ]);
+    wuHourly = hourlyJson.observations || [];
+    const byDate = new Map();
+    (recentJson.summaries || []).forEach(x => {
+      const dt = (x.obsTimeLocal || "").slice(0,10);
+      if (dt) byDate.set(dt,x);
+    });
+    const first = new Date(now.getFullYear(),0,1), yesterday = addDays(today,-1);
+    // Historical daily endpoint allows ranges of at most 31 days.
+    for (let cursor = new Date(first); cursor <= yesterday;) {
+      const last = new Date(Math.min(addDays(cursor,30).getTime(),yesterday.getTime()));
+      const json = await wuRequest("/v2/pws/history/daily", {
+        date:dateKey(cursor), startDate:dateKey(cursor), endDate:dateKey(last)
+      });
+      (json.summaries || json.observations || []).forEach(x => {
+        const dt = (x.obsTimeLocal || "").slice(0,10);
+        if (dt) byDate.set(dt,x);
+      });
+      cursor = addDays(last,1);
+    }
+    wuDaily = [...byDate.values()].sort((a,b)=>(a.epoch||0)-(b.epoch||0));
+    historyLoadedAt = Date.now();
+  } catch(e) { historyError = e.message || "Historická data se nepodařilo načíst."; }
+  finally { historyLoading = false; }
+}
+function periodStart(key, now) {
+  const d = new Date(now);
+  if (key === "hour") { d.setMinutes(0,0,0); return d.getTime(); }
+  if (key === "day") { d.setHours(0,0,0,0); return d.getTime(); }
+  if (key === "week") { d.setHours(0,0,0,0); d.setDate(d.getDate()-(d.getDay()+6)%7); return d.getTime(); }
+  if (key === "month") { d.setDate(1); d.setHours(0,0,0,0); return d.getTime(); }
+  d.setMonth(0,1); d.setHours(0,0,0,0); return d.getTime();
+}
+const statPeriods = [["hour","Tato hodina"],["day","Dnes"],["week","Tento týden"],["month","Tento měsíc"],["year","Tento rok"]];
+const statDefs = {
+  temp:{label:"Teplota",unit:"°C",low:"tempLow",high:"tempHigh"},
+  rain:{label:"Srážky",unit:"mm",low:"precipTotal",high:"precipTotal"},
+  wind:{label:"Vítr",unit:"km/h",low:"windspeedLow",high:"windspeedHigh"}
+};
+function statNum(v,unit) { return v == null || !Number.isFinite(Number(v)) ? "–" : num(v,unit); }
+function timestampOf(x) { return x.epoch ? x.epoch*1000 : Date.parse(x.obsTimeUtc || x.obsTimeLocal || ""); }
+function getRecords(period, now) {
+  const start=periodStart(period,now), end=now.getTime();
+  const source=period==="hour" ? wuHourly : wuDaily;
+  const selected=source.filter(x=>{ const t=timestampOf(x); return Number.isFinite(t)&&t>=start&&t<=end; });
+  // If today's daily summary is not yet published, derive today's partial range from hourly records.
+  if (period !== "hour") {
+    const todayStart=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
+    const hasToday=selected.some(x=>timestampOf(x)>=todayStart);
+    if (!hasToday) {
+      const todayHourly=wuHourly.filter(x=>{const t=timestampOf(x);return Number.isFinite(t)&&t>=todayStart&&t<=end;});
+      if (todayHourly.length) {
+        const temp=range(todayHourly,"tempLow","tempHigh");
+        const wind=range(todayHourly,"windspeedLow","windspeedHigh");
+        const gust=range(todayHourly,"windgustLow","windgustHigh");
+        const last=todayHourly[todayHourly.length-1], m=metricOf(last);
+        const metric={};
+        if(temp){metric.tempLow=temp[0];metric.tempHigh=temp[1];}
+        if(wind){metric.windspeedLow=wind[0];metric.windspeedHigh=wind[1];}
+        if(gust){metric.windgustLow=gust[0];metric.windgustHigh=gust[1];}
+        metric.precipTotal=m.precipTotal;
+        selected.push({epoch:Math.floor(end/1000),metric});
+      }
+    }
+  }
+  return selected;
+}
+function range(records, lowKey, highKey) {
+  const lows=[], highs=[];
+  records.forEach(x=>{
+    const m=metricOf(x);
+    const lo=m[lowKey] ?? x[lowKey], hi=m[highKey] ?? x[highKey];
+    if (lo!=null && Number.isFinite(Number(lo))) lows.push(Number(lo));
+    if (hi!=null && Number.isFinite(Number(hi))) highs.push(Number(hi));
+  });
+  return lows.length&&highs.length ? [Math.min(...lows),Math.max(...highs)] : null;
+}
+function hourlyRain(records) {
+  const a=[...records].sort((x,y)=>timestampOf(x)-timestampOf(y));
+  const totals=a.map(x=>Number(metricOf(x).precipTotal)).filter(Number.isFinite), diffs=[];
+  for(let i=1;i<totals.length;i++) if(totals[i]>=totals[i-1]) diffs.push(totals[i]-totals[i-1]);
+  if(diffs.length) return [Math.min(...diffs),Math.max(...diffs)];
+  const rates=a.map(x=>Number(metricOf(x).precipRate)).filter(Number.isFinite);
+  return rates.length?[Math.min(...rates),Math.max(...rates)]:null;
+}
+function renderStats() {
+  const wrap=el("section","stats"); wrap.id="stats";
+  const tabs=el("div","tabs");
+  [["temp","🌡 Teplota"],["rain","🌧 Srážky"],["wind","💨 Vítr"]].forEach(([key,label])=>{
+    const b=el("button","tab"+(activeStat===key?" active":""),label);
+    b.type="button"; b.addEventListener("click",()=>{activeStat=key;$("#stats").replaceWith(renderStats());});
+    tabs.append(b);
+  });
+  const cards=el("div","periods"), def=statDefs[activeStat], now=new Date();
+  statPeriods.forEach(([key,label])=>{
+    const records=getRecords(key,now), card=el("div","period"); card.append(el("div","l",label));
+    const r=activeStat==="rain"&&key==="hour" ? hourlyRain(records) : range(records,def.low,def.high);
+    let value=r ? "Min: "+statNum(r[0],def.unit)+"\nMax: "+statNum(r[1],def.unit) : "Min: –\nMax: –";
+    if(activeStat==="wind") {
+      const gust=range(records,"windgustLow","windgustHigh");
+      value+="\nNárazy max: "+(gust?statNum(gust[1],"km/h"):"–");
+    }
+    card.append(el("div","v",value)); cards.append(card);
+  });
+  const note=historyLoading?"Načítám historická měření z Weather Underground…":
+    historyError?"Historická data se nepodařilo načíst: "+historyError:
+    "Historická data jsou načítána přímo z Weather Underground. Denní statistiky používají denní souhrny, poslední hodina hodinová měření.";
+  wrap.append(tabs,cards,el("div","stats-note",note));
+  return wrap;
+}
+
 // ---------- vykreslení ----------
 function tile(label, value) {
   const t = el("div", "tile");
@@ -193,7 +341,7 @@ function render(o, stale, err) {
     tile("☀️ UV index", num(o.uv, "", 0)),
     tile("🔆 Záření", num(o.solarRadiation, "W/m²", 0))
   );
-  setMain(hero, g);
+  setMain(hero, g, renderStats());
 }
 function showMessage(title, text, buttonText, onClick) {
   const d = el("div", "msg");
@@ -220,6 +368,7 @@ async function load() {
     const o = await fetchObs();
     LS.set("cache", JSON.stringify(o));
     render(o, false, "");
+    loadWUHistory().then(() => { if ($("#stats")) $("#stats").replaceWith(renderStats()); });
   } catch (e) {
     const cached = readCache();
     if (cached) render(cached, true, e.message);
@@ -259,7 +408,10 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) load
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 
 const cached0 = readCache();
-if (cached0 && cfg().id) render(cached0, true, "");   // hned ukaž poslední data
+if (cached0 && cfg().id) {
+  render(cached0, true, "");
+  loadWUHistory().then(() => { if ($("#stats")) $("#stats").replaceWith(renderStats()); });
+}
 schedule();
 load();
 </script>
