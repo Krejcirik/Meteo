@@ -207,7 +207,11 @@ async function loadWUHistory(force = false) {
     ]);
     wuHourly = hourlyJson.observations || [];
     const byDate = new Map();
-    (recentJson.summaries || []).forEach(x => {
+    const recentRows = [
+      ...(Array.isArray(recentJson.summaries) ? recentJson.summaries : []),
+      ...(Array.isArray(recentJson.observations) ? recentJson.observations : [])
+    ];
+    recentRows.forEach(x => {
       const dt = (x.obsTimeLocal || "").slice(0,10);
       if (dt) byDate.set(dt,x);
     });
@@ -218,7 +222,11 @@ async function loadWUHistory(force = false) {
       const json = await wuRequest("/v2/pws/history/daily", {
         date:dateKey(cursor), startDate:dateKey(cursor), endDate:dateKey(last)
       });
-      (json.summaries || json.observations || []).forEach(x => {
+      const rows = [
+        ...(Array.isArray(json.summaries) ? json.summaries : []),
+        ...(Array.isArray(json.observations) ? json.observations : [])
+      ];
+      rows.forEach(x => {
         const dt = (x.obsTimeLocal || "").slice(0,10);
         if (dt) byDate.set(dt,x);
       });
@@ -246,26 +254,30 @@ const statDefs = {
 function statNum(v,unit) { return v == null || !Number.isFinite(Number(v)) ? "–" : num(v,unit); }
 function timestampOf(x) { return x.epoch ? x.epoch*1000 : Date.parse(x.obsTimeUtc || x.obsTimeLocal || ""); }
 function getRecords(period, now) {
-  const start=periodStart(period,now), end=now.getTime();
-  const source=period==="hour" ? wuHourly : wuDaily;
-  const selected=source.filter(x=>{ const t=timestampOf(x); return Number.isFinite(t)&&t>=start&&t<=end; });
-  // If today's daily summary is not yet published, derive today's partial range from hourly records.
+  const start = new Date(periodStart(period, now));
+  const startKey = dateKey(start);
+  const endKey = dateKey(now);
+  const source = period === "hour" ? wuHourly : wuDaily;
+  let selected = source.filter(x => {
+    const localDate = (x.obsTimeLocal || "").slice(0,10).replaceAll("-","");
+    return localDate && localDate >= startKey && localDate <= endKey;
+  });
+
+  // Supplement today's daily summary with hourly values if WU has not published it yet.
   if (period !== "hour") {
-    const todayStart=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
-    const hasToday=selected.some(x=>timestampOf(x)>=todayStart);
+    const hasToday = selected.some(x => (x.obsTimeLocal || "").slice(0,10).replaceAll("-","") === endKey);
     if (!hasToday) {
-      const todayHourly=wuHourly.filter(x=>{const t=timestampOf(x);return Number.isFinite(t)&&t>=todayStart&&t<=end;});
+      const todayHourly = wuHourly.filter(x => (x.obsTimeLocal || "").slice(0,10).replaceAll("-","") === endKey);
       if (todayHourly.length) {
         const temp=range(todayHourly,"tempLow","tempHigh");
         const wind=range(todayHourly,"windspeedLow","windspeedHigh");
         const gust=range(todayHourly,"windgustLow","windgustHigh");
-        const last=todayHourly[todayHourly.length-1], m=metricOf(last);
-        const metric={};
+        const m=metricOf(todayHourly[todayHourly.length-1]), metric={};
         if(temp){metric.tempLow=temp[0];metric.tempHigh=temp[1];}
         if(wind){metric.windspeedLow=wind[0];metric.windspeedHigh=wind[1];}
         if(gust){metric.windgustLow=gust[0];metric.windgustHigh=gust[1];}
         metric.precipTotal=m.precipTotal;
-        selected.push({epoch:Math.floor(end/1000),metric});
+        selected.push({obsTimeLocal:now.getFullYear()+"-"+String(now.getMonth()+1).padStart(2,"0")+"-"+String(now.getDate()).padStart(2,"0")+" 23:59:59",metric});
       }
     }
   }
@@ -310,7 +322,7 @@ function renderStats() {
   });
   const note=historyLoading?"Načítám historická měření z Weather Underground…":
     historyError?"Historická data se nepodařilo načíst: "+historyError:
-    "Historická data jsou načítána přímo z Weather Underground. Denní statistiky používají denní souhrny, poslední hodina hodinová měření.";
+    "Historie z Weather Underground: načteno "+wuDaily.length+" denních záznamů a "+wuHourly.length+" hodinových záznamů. Týden, měsíc a rok se filtrují podle místního kalendářního data.";
   wrap.append(tabs,cards,el("div","stats-note",note));
   return wrap;
 }
