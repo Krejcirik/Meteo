@@ -192,7 +192,11 @@ async function wuRequest(path, params = {}) {
     stationId:id, format:"json", units:"m", numericPrecision:"decimal", apiKey:key, ...params
   });
   const r = await fetch(url, {cache:"no-store"});
-  if (!r.ok) throw new Error("Weather Underground historie: HTTP " + r.status);
+  if (!r.ok) {
+    let detail = "";
+    try { detail = (await r.text()).slice(0, 300); } catch (_) {}
+    throw new Error("Weather Underground historie: HTTP " + r.status + (detail ? " – " + detail : ""));
+  }
   return r.json();
 }
 async function loadWUHistory(force = false) {
@@ -220,7 +224,7 @@ async function loadWUHistory(force = false) {
     for (let cursor = new Date(first); cursor <= yesterday;) {
       const last = new Date(Math.min(addDays(cursor,30).getTime(),yesterday.getTime()));
       const json = await wuRequest("/v2/pws/history/daily", {
-        date:dateKey(cursor), startDate:dateKey(cursor), endDate:dateKey(last)
+        startDate:dateKey(cursor), endDate:dateKey(last)
       });
       const rows = [
         ...(Array.isArray(json.summaries) ? json.summaries : []),
