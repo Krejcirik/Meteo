@@ -77,6 +77,16 @@
   #fPlot { flex:1; min-height:0; touch-action:none; }
   #fPlot svg { display:block; fill:rgba(255,255,255,.7); font-size:11px; }
   .fullhead input, .fullhead select { width:auto; min-width:120px; font-size:16px; padding:6px 10px; color-scheme:dark; }
+  .bg { overflow:hidden; }
+  #stars, #clouds { position:absolute; inset:0; transition:opacity 2s; }
+  #stars i { position:absolute; border-radius:50%; background:#fff; animation:twinkle 4s ease-in-out infinite; }
+  @keyframes twinkle { 50% { opacity:.25; } }
+  #sun { position:absolute; width:70px; height:70px; margin:-35px; border-radius:50%; background:#ffd95a;
+         box-shadow:0 0 40px 18px rgba(255,214,90,.45); transition:opacity 2s; }
+  #clouds i { position:absolute; width:150px; height:46px; border-radius:40px; background:rgba(255,255,255,.22); animation:drift 90s linear infinite alternate; }
+  #clouds i::before { content:""; position:absolute; width:70px; height:70px; left:35px; top:-30px; border-radius:50%; background:inherit; }
+  @keyframes drift { to { transform:translateX(120px); } }
+  @media (prefers-reduced-motion:reduce) { #stars i, #clouds i { animation:none; } }
   .msg { text-align: center; padding: 60px 12px; color: var(--dim); line-height: 1.5; }
   .msg h2 { color: #fff; font-size: 20px; margin: 0 0 8px; }
   .primary { background: #0a84ff; color: #fff; border: 0; border-radius: 12px;
@@ -99,7 +109,7 @@
 </style>
 </head>
 <body>
-<div class="bg"></div>
+<div class="bg" aria-hidden="true"><div id="stars"></div><div id="sun"></div><div id="clouds"><i style="left:-30px;top:13%"></i><i style="left:55%;top:24%"></i><i style="left:20%;top:52%"></i></div></div>
 <div class="wrap">
   <header>
     <h1>Meteostanice</h1>
@@ -112,7 +122,7 @@
 </div>
 
 <div id="full" class="full hidden">
-  <div class="fullhead"><span id="fTitle"></span><input id="fDate" type="date" aria-label="Vyber datum"><select id="fYear" aria-label="Vyber rok"></select><button id="fClose" type="button">Zavřít</button></div>
+  <div class="fullhead"><span id="fTitle"></span><input id="fDate" type="date" aria-label="Vyber datum"><select id="fYear" aria-label="Vyber období"></select><button id="fClose" type="button">Zavřít</button></div>
   <div id="fInfo"></div>
   <div id="fPlot"></div>
 </div>
@@ -541,11 +551,24 @@ let fullRef = null; // null = dnešek
 function openFull() {
   fullOpen = true; picked = null; fullRef = null;
   const now = new Date(), y = now.getFullYear(), year = chartPeriod === "year";
-  const f = $("#fDate"), sel = $("#fYear");
-  f.style.display = year ? "none" : ""; sel.style.display = year ? "" : "none";
+  const f = $("#fDate"), sel = $("#fYear"), day = chartPeriod === "day";
+  f.style.display = day ? "" : "none"; sel.style.display = day ? "none" : "";
   f.max = f.value = y + "-" + String(now.getMonth()+1).padStart(2,"0") + "-" + String(now.getDate()).padStart(2,"0");
-  sel.replaceChildren(...Array.from({length:y-2014}, (_,i) => el("option","",String(y-i))));
-  sel.value = String(y); $("#full").classList.remove("hidden"); drawFull(); }
+  // nabídka celých týdnů (2 roky), měsíců (5 let) nebo roků, nejnovější nahoře
+  const count = chartPeriod === "week" ? 105 : chartPeriod === "month" ? 60 : y - 2014;
+  const short = d => d.getDate() + ". " + (d.getMonth()+1) + ".";
+  sel.replaceChildren(...Array.from({length:day ? 0 : count}, (_,i) => {
+    let d, label;
+    if (chartPeriod === "week") {
+      d = addDays(new Date(periodStart("week", now)), -7*i);
+      label = short(d) + " – " + short(addDays(d,6)) + " " + addDays(d,6).getFullYear();
+    } else if (chartPeriod === "month") {
+      d = new Date(y, now.getMonth()-i, 1);
+      label = d.toLocaleDateString("cs-CZ",{month:"long",year:"numeric"});
+    } else { d = new Date(y-i, 0, 1); label = String(y-i); }
+    const o = el("option","",label); o.value = dateKey(d); return o;
+  }));
+ $("#full").classList.remove("hidden"); drawFull(); }
 function closeFull() { fullOpen = false; $("#full").classList.add("hidden"); }
 function drawFull() {
   const box = $("#fPlot"), W = box.clientWidth, H = box.clientHeight;
@@ -588,11 +611,9 @@ $("#fDate").addEventListener("change", e => {
   choose(y ? new Date(y, m-1, d, 12) : null);
 });
 $("#fYear").addEventListener("change", e => {
-  const y = Number(e.target.value);
-  choose(y === new Date().getFullYear() ? null : new Date(y, 0, 1, 12));
+  const v = e.target.value;
+  choose(e.target.selectedIndex === 0 ? null : new Date(+v.slice(0,4), v.slice(4,6)-1, +v.slice(6), 12));
 });
-$("#fPlot").addEventListener("pointerdown", e => { $("#fPlot").setPointerCapture(e.pointerId); touchChart(e); });
-$("#fPlot").addEventListener("pointermove", e => { if (e.buttons || e.pointerType === "touch") touchChart(e); });
 window.addEventListener("resize", () => { if (fullOpen) { picked = null; drawFull(); } });
 function chooser(items, active, pick) {
   const row = el("div","seg");
@@ -649,6 +670,7 @@ function tile(label, value) {
   return t;
 }
 function render(o, stale, err) {
+  updateSky();
   const m = o.metric;
   const hero = el("div", "hero");
   hero.append(el("div", "temp", num(m.temp, "°C")),
@@ -680,6 +702,47 @@ function showMessage(title, text, buttonText, onClick) {
   }
   setMain(d);
 }
+
+// ---------- obloha ----------
+for (let i = 0; i < 80; i++) {
+  const st = el("i"), size = i % 9 ? 1.5 : 3;
+  st.style.cssText = `left:${(i*61.8)%100}%;top:${(i*37.3+i*i*1.7)%100}%;width:${size}px;height:${size}px;animation-delay:${i%7*.6}s`;
+  $("#stars").append(st);
+}
+function sunElevation(date, lat, lon) {
+  const rad = Math.PI/180, n = Math.floor((date - Date.UTC(date.getUTCFullYear(),0,0)) / 86400000);
+  const dec = -23.44*rad*Math.cos(2*Math.PI*(n+10)/365), B = 2*Math.PI*(n-81)/364;
+  const eot = 9.87*Math.sin(2*B) - 7.53*Math.cos(B) - 1.5*Math.sin(B);
+  const hour = date.getUTCHours() + date.getUTCMinutes()/60 + lon/15 + eot/60;
+  return Math.asin(Math.sin(lat*rad)*Math.sin(dec) + Math.cos(lat*rad)*Math.cos(dec)*Math.cos((hour-12)*15*rad)) / rad;
+}
+// výška slunce ve stupních, barva nahoře, barva dole
+const sky = [[-10,[5,9,24],[16,28,56]], [-3,[24,32,74],[92,66,112]], [2,[46,66,124],[180,104,100]],
+             [9,[34,92,156],[92,140,184]], [18,[24,101,184],[58,136,204]]];
+function updateSky() {
+  const o = readCache() || {}, lat = o.lat ?? 49.8, lon = o.lon ?? 15.5, now = new Date();
+  const h = sunElevation(now, lat, lon), clamp = v => Math.max(0, Math.min(1, v));
+  let i = 0;
+  while (i < sky.length-2 && h > sky[i+1][0]) i++;
+  const k = clamp((h - sky[i][0]) / (sky[i+1][0] - sky[i][0]));
+  const mix = n => "rgb(" + sky[i][n].map((v,j) => Math.round(v + (sky[i+1][n][j]-v)*k)) + ")";
+  const root = document.documentElement.style;
+  root.setProperty("--bg1", mix(1)); root.setProperty("--bg2", mix(2));
+  $('meta[name="theme-color"]').content = mix(1);
+  $("#stars").style.opacity = clamp((-h-2)/6);
+  // mraky: prší, nebo je záření výrazně slabší než za jasné oblohy
+  const fresh = Date.now() - localTime(o) < 30*60000;
+  const cloudy = fresh && (o.metric?.precipRate > 0 ||
+    (h > 10 && o.solarRadiation != null && o.solarRadiation < 500*Math.sin(h*Math.PI/180)));
+  $("#clouds").style.opacity = cloudy ? 1 : 0;
+  const solar = (now.getUTCHours() + now.getUTCMinutes()/60 + lon/15 + 24) % 24;
+  const sun = $("#sun").style;
+  sun.left = 8 + 84*clamp((solar-5)/14) + "%";
+  sun.top = 34 - 26*clamp(h/60) + "%";
+  sun.opacity = clamp((h+2)/6) * (cloudy ? .45 : 1);
+}
+updateSky();
+setInterval(updateSky, 60000);
 
 // ---------- běh ----------
 async function load() {
