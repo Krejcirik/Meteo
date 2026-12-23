@@ -735,7 +735,7 @@ function sunInfo(date, lat, lon) {
   const g = 2*Math.PI*(n-1)/365, c = k => Math.cos(k*g), q = k => Math.sin(k*g);
   const dec = .006918 - .399912*c(1) + .070257*q(1) - .006758*c(2) + .000907*q(2) - .002697*c(3) + .00148*q(3);
   const eot = 229.18*(.000075 + .001868*c(1) - .032077*q(1) - .014615*c(2) - .040849*q(2));
-  const hour = date.getUTCHours() + date.getUTCMinutes()/60 + lon/15 + eot/60;
+  const hour = date.getUTCHours() + date.getUTCMinutes()/60 + date.getUTCSeconds()/3600 + lon/15 + eot/60;
   const angle = (((hour-12)*15 + 540) % 360) - 180;
   const a = Math.sin(lat*rad)*Math.sin(dec), b = Math.cos(lat*rad)*Math.cos(dec);
   const half = Math.acos(Math.max(-1, Math.min(1, (Math.sin(-.833*rad) - a) / b))) / rad;
@@ -809,7 +809,7 @@ function drawAstro() {
     ...dusk("Občanský soumrak", -6, -.833),
     ...dusk("Nautický soumrak", -12, -6),
     ...dusk("Astronomický soumrak", -18, -12),
-    ...group("Měsíc", [tile("Fáze", moon.icon + " " + moon.name), tile("Osvětlená část", num(moon.lit,"%",0))]),
+    ...group("Měsíc", [tile("Fáze", moon.icon + " " + moon.name), tile("Osvětlená část", num(moon.lit,"%",2))]),
     el("div","stats-note","Spočítáno pro polohu " + num(lat,"",3) + "° s. š., " + num(lon,"",3) + "° v. d." + (o.lat == null ? " (náhradní, poloha stanice chybí)" : "")));
 }
 function openAstro() {
