@@ -87,7 +87,13 @@
   #clouds i::before { content:""; position:absolute; width:70px; height:70px; left:35px; top:-30px; border-radius:50%; background:inherit; }
   @keyframes drift { to { transform:translateX(120px); } }
   @media (prefers-reduced-motion:reduce) { #stars i, #clouds i { animation:none; } }
+  .page .tile .v { white-space:normal; font-size:18px; }
   .sunline { display:flex; justify-content:space-between; }
+  .page { position:fixed; inset:0; z-index:20; overflow:auto; background:linear-gradient(180deg,var(--bg1),var(--bg2));
+          padding:calc(env(safe-area-inset-top) + 8px) 16px calc(env(safe-area-inset-bottom) + 16px); }
+  .page.hidden { display:none; }
+  .page > div { max-width:608px; margin:0 auto; }
+  .page h3 { font-size:14px; margin:18px 0 8px; }
   .msg { text-align: center; padding: 60px 12px; color: var(--dim); line-height: 1.5; }
   .msg h2 { color: #fff; font-size: 20px; margin: 0 0 8px; }
   .primary { background: #0a84ff; color: #fff; border: 0; border-radius: 12px;
@@ -126,6 +132,11 @@
   <div class="fullhead"><span id="fTitle"></span><input id="fDate" type="date" aria-label="Vyber datum"><select id="fYear" aria-label="Vyber období"></select><button id="fClose" type="button">Zavřít</button></div>
   <div id="fInfo"></div>
   <div id="fPlot"></div>
+</div>
+
+<div id="astro" class="page hidden">
+  <div><header><h1>Astro</h1><div class="btns"><button id="aClose" type="button" aria-label="Zavřít">✕</button></div></header></div>
+  <div id="aBody"></div>
 </div>
 
 <div id="overlay" class="overlay hidden">
@@ -630,9 +641,9 @@ function chooser(items, active, pick) {
 function renderStats() {
   const wrap=el("section","stats"); wrap.id="stats";
   const tabs=el("div","tabs");
-  [["temp","🌡 Teplota"],["rain","🌧 Srážky"],["wind","💨 Vítr"],["pressure","🧭 Tlak"],["charts","📈 Grafy"]].forEach(([key,label])=>{
+  [["temp","🌡 Teplota"],["rain","🌧 Srážky"],["wind","💨 Vítr"],["pressure","🧭 Tlak"],["charts","📈 Grafy"],["astro","🌙 Astro"]].forEach(([key,label])=>{
     const b=el("button","tab"+(activeStat===key?" active":""),label);
-    b.type="button"; b.addEventListener("click",()=>{activeStat=key;$("#stats").replaceWith(renderStats());});
+    b.type="button"; b.addEventListener("click",()=>{if(key==="astro") return openAstro(); activeStat=key;$("#stats").replaceWith(renderStats());});
     tabs.append(b);
   });
   const cards=el("div","periods"), def=statDefs[activeStat], now=new Date();
@@ -731,7 +742,14 @@ function sunInfo(date, lat, lon) {
   // východ a západ pro místní kalendářní den
   const midnight = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
   const at = sign => new Date(midnight + (12 - lon/15 - eot/60 + sign*half/15) * 3600000);
-  return {rise: at(-1), set: at(1), h: Math.asin(a + b*Math.cos(angle*rad)) / rad, path: (angle + half) / (2*half)};
+  // časy, kdy slunce prochází výškou alt (null = ten den nenastane)
+  const times = alt => {
+    const x = (Math.sin(alt*rad) - a) / b;
+    if (Math.abs(x) > 1) return null;
+    const t = Math.acos(x) / rad;
+    return [-1,1].map(s => new Date(midnight + (12 - lon/15 - eot/60 + s*t/15) * 3600000));
+  };
+  return {times, rise: at(-1), set: at(1), h: Math.asin(a + b*Math.cos(angle*rad)) / rad, path: (angle + half) / (2*half)};
 }
 // výška slunce ve stupních, barva nahoře, barva dole (-18, -12, -6 = hranice soumraků)
 const sky = [[-18,[4,7,20],[12,20,44]], [-12,[9,16,42],[24,38,76]], [-6,[24,36,80],[72,66,116]],
@@ -760,6 +778,45 @@ function updateSky() {
 }
 updateSky();
 setInterval(updateSky, 60000);
+
+// ---------- astro ----------
+function moonInfo(date) {
+  const d = date.getTime()/86400000 - 10957.5, r = Math.PI/180, sin = x => Math.sin(x*r);
+  const Ms = 357.529 + .98560028*d, sunLon = 280.459 + .98564736*d + 1.915*sin(Ms) + .02*sin(2*Ms);
+  const M = 134.963 + 13.064993*d, D = 297.85 + 12.190749*d, F = 93.272 + 13.22935*d;
+  const moonLon = 218.316 + 13.176396*d + 6.289*sin(M) + 1.274*sin(2*D-M) + .658*sin(2*D) + .214*sin(2*M) - .186*sin(Ms) - .114*sin(2*F);
+  const e = (((moonLon - sunLon) % 360) + 360) % 360;
+  // hlavní fáze platí zhruba den před a po přesném okamžiku (±12°)
+  const main = Math.round(e/90), near = Math.abs(e - main*90) <= 12;
+  const idx = near ? (main % 4)*2 : Math.floor(e/90)*2 + 1;
+  const names = ["Nov","Dorůstající srpek","První čtvrť","Dorůstající měsíc","Úplněk","Couvající měsíc","Poslední čtvrť","Couvající srpek"];
+  return {name:names[idx], icon:["🌑","🌒","🌓","🌔","🌕","🌖","🌗","🌘"][idx], lit:(1 - Math.cos(e*r))/2*100};
+}
+let astroTimer = null;
+function drawAstro() {
+  const o = readCache() || {}, lat = o.lat ?? 49.8, lon = o.lon ?? 15.5, now = new Date();
+  const sun = sunInfo(now, lat, lon), moon = moonInfo(now);
+  const hm = t => new Date(Math.round(t/60000)*60000).toLocaleTimeString("cs-CZ",{hour:"2-digit",minute:"2-digit"});
+  const group = (title, tiles) => { const g = el("div","grid"); g.append(...tiles); return [el("h3","",title), g]; };
+  const dusk = (title, alt, inner) => {
+    const outer = sun.times(alt), edge = sun.times(inner);
+    return group(title, ["Ráno","Večer"].map((label,i) => tile(label,
+      !edge ? "nenastane" : !outer ? "trvá celou noc" : i ? hm(edge[1]) + " – " + hm(outer[1]) : hm(outer[0]) + " – " + hm(edge[0]))));
+  };
+  $("#aBody").replaceChildren(
+    el("div","sub",now.toLocaleDateString("cs-CZ",{weekday:"long",day:"numeric",month:"long",year:"numeric"})),
+    ...group("Slunce", [tile("Východ", hm(sun.rise)), tile("Západ", hm(sun.set)), tile("Aktuální výška", num(sun.h,"",2) + "°")]),
+    ...dusk("Občanský soumrak", -6, -.833),
+    ...dusk("Nautický soumrak", -12, -6),
+    ...dusk("Astronomický soumrak", -18, -12),
+    ...group("Měsíc", [tile("Fáze", moon.icon + " " + moon.name), tile("Osvětlená část", num(moon.lit,"%",0))]),
+    el("div","stats-note","Spočítáno pro polohu " + num(lat,"",3) + "° s. š., " + num(lon,"",3) + "° v. d." + (o.lat == null ? " (náhradní, poloha stanice chybí)" : "")));
+}
+function openAstro() {
+  $("#astro").classList.remove("hidden"); drawAstro();
+  clearInterval(astroTimer); astroTimer = setInterval(drawAstro, 1000);
+}
+$("#aClose").addEventListener("click", () => { clearInterval(astroTimer); $("#astro").classList.add("hidden"); });
 
 // ---------- běh ----------
 async function load() {
