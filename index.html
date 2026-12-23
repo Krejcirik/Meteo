@@ -88,6 +88,9 @@
   @keyframes drift { to { transform:translateX(120px); } }
   @media (prefers-reduced-motion:reduce) { #stars i, #clouds i { animation:none; } }
   .page .tile .v { white-space:normal; font-size:18px; }
+  .datebtn { position:relative; margin:0; display:flex; align-items:center; padding:0 14px; height:38px; border-radius:19px;
+             background:rgba(255,255,255,.12); color:#fff; font-size:15px; }
+  .datebtn input { position:absolute; inset:0; opacity:0; padding:0; }
   .sunline { display:flex; justify-content:space-between; }
   .page { position:fixed; inset:0; z-index:20; overflow:auto; background:linear-gradient(180deg,var(--bg1),var(--bg2));
           padding:calc(env(safe-area-inset-top) + 8px) 16px calc(env(safe-area-inset-bottom) + 16px); }
@@ -135,7 +138,7 @@
 </div>
 
 <div id="astro" class="page hidden">
-  <div><header><h1>Astro</h1><div class="btns"><button id="aClose" type="button" aria-label="Zavřít">✕</button></div></header></div>
+  <div><header><h1>Astro</h1><div class="btns"><label class="datebtn"><span id="aLabel">Dnes</span><input id="aDate" type="date" min="1900-01-01" max="2100-12-31" aria-label="Vyber den"></label><button id="aClose" type="button" aria-label="Zavřít">✕</button></div></header></div>
   <div id="aBody"></div>
 </div>
 
@@ -749,7 +752,7 @@ function sunInfo(date, lat, lon) {
     const t = Math.acos(x) / rad;
     return [-1,1].map(s => new Date(midnight + (12 - lon/15 - eot/60 + s*t/15) * 3600000));
   };
-  return {times, rise: at(-1), set: at(1), h: Math.asin(a + b*Math.cos(angle*rad)) / rad, path: (angle + half) / (2*half)};
+  return {max: Math.asin(Math.min(1, a+b))/rad, min: Math.asin(Math.max(-1, a-b))/rad, times, rise: at(-1), set: at(1), h: Math.asin(a + b*Math.cos(angle*rad)) / rad, path: (angle + half) / (2*half)};
 }
 // výška slunce ve stupních, barva nahoře, barva dole (-18, -12, -6 = hranice soumraků)
 const sky = [[-18,[4,7,20],[12,20,44]], [-12,[9,16,42],[24,38,76]], [-6,[24,36,80],[72,66,116]],
@@ -792,10 +795,16 @@ function moonInfo(date) {
   const names = ["Nov","Dorůstající srpek","První čtvrť","Dorůstající měsíc","Úplněk","Couvající měsíc","Poslední čtvrť","Couvající srpek"];
   return {name:names[idx], icon:["🌑","🌒","🌓","🌔","🌕","🌖","🌗","🌘"][idx], lit:(1 - Math.cos(e*r))/2*100};
 }
-let astroTimer = null;
+let astroTimer = null, astroDay = null; // null = dnešek
 function drawAstro() {
-  const o = readCache() || {}, lat = o.lat ?? 49.8, lon = o.lon ?? 15.5, now = new Date();
+  const o = readCache() || {}, lat = o.lat ?? 49.8, lon = o.lon ?? 15.5;
+  const today = new Date(), other = astroDay && astroDay.toDateString() !== today.toDateString();
+  const now = other ? astroDay : today;
   const sun = sunInfo(now, lat, lon), moon = moonInfo(now);
+  // u jiného dne průměr osvětlení z celých hodin daného dne
+  const avgLit = () => Array.from({length:24}, (_,h) =>
+    moonInfo(new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, 30)).lit).reduce((x,y) => x+y, 0) / 24;
+  $("#aLabel").textContent = other ? now.toLocaleDateString("cs-CZ") : "Dnes";
   const hm = t => new Date(Math.round(t/60000)*60000).toLocaleTimeString("cs-CZ",{hour:"2-digit",minute:"2-digit"});
   const group = (title, tiles) => { const g = el("div","grid"); g.append(...tiles); return [el("h3","",title), g]; };
   const dusk = (title, alt, inner) => {
@@ -805,17 +814,26 @@ function drawAstro() {
   };
   $("#aBody").replaceChildren(
     el("div","sub",now.toLocaleDateString("cs-CZ",{weekday:"long",day:"numeric",month:"long",year:"numeric"})),
-    ...group("Slunce", [tile("Východ", hm(sun.rise)), tile("Západ", hm(sun.set)), tile("Aktuální výška", num(sun.h,"",2) + "°")]),
+    ...group("Slunce", [tile("Východ", hm(sun.rise)), tile("Západ", hm(sun.set)), ...(other
+      ? [tile("Max. výška", num(sun.max,"",2) + "°"), tile("Min. výška", num(sun.min,"",2) + "°")]
+      : [tile("Aktuální výška", num(sun.h,"",2) + "°")])]),
     ...dusk("Občanský soumrak", -6, -.833),
     ...dusk("Nautický soumrak", -12, -6),
     ...dusk("Astronomický soumrak", -18, -12),
-    ...group("Měsíc", [tile("Fáze", moon.icon + " " + moon.name), tile("Osvětlená část", num(moon.lit,"%",2))]),
+    ...group("Měsíc", [tile("Fáze", moon.icon + " " + moon.name), other ? tile("Osvětlená část (průměr)", num(avgLit(),"%",0)) : tile("Osvětlená část", num(moon.lit,"%",1))]),
     el("div","stats-note","Spočítáno pro polohu " + num(lat,"",3) + "° s. š., " + num(lon,"",3) + "° v. d." + (o.lat == null ? " (náhradní, poloha stanice chybí)" : "")));
 }
 function openAstro() {
+  astroDay = null; $("#aDate").value = "";
   $("#astro").classList.remove("hidden"); drawAstro();
   clearInterval(astroTimer); astroTimer = setInterval(drawAstro, 1000);
 }
+$("#aDate").addEventListener("click", e => { try { e.target.showPicker(); } catch (_) {} });
+$("#aDate").addEventListener("change", e => {
+  const [y,m,d] = e.target.value.split("-").map(Number);
+  astroDay = y ? new Date(y, m-1, d, 12) : null;
+  drawAstro();
+});
 $("#aClose").addEventListener("click", () => { clearInterval(astroTimer); $("#astro").classList.add("hidden"); });
 
 // ---------- běh ----------
